@@ -1,0 +1,130 @@
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#f5f5f5', 'primaryTextColor': '#111', 'primaryBorderColor': '#333', 'lineColor': '#666', 'fontSize': '14px'}}}%%
+flowchart TB
+
+    subgraph CLIENT["🖥️ CLIENT LAYER"]
+        direction LR
+        USER_WEB["Next.js<br/>User Frontend<br/>(Tailwind + shadcn/ui)"]
+        ADMIN_WEB["Next.js<br/>Admin Panel<br/>(Tailwind + shadcn/ui)"]
+    end
+
+    subgraph AUTH["🔐 AUTH & GATEWAY"]
+        API_GW["Laravel API Gateway<br/>(Sanctum Auth, Rate Limit, API Key)"]
+    end
+
+    subgraph CORE["⚙️ CORE APP SERVICE (Laravel)"]
+        direction TB
+        TOOL_CTRL["Tool Controller<br/>(validasi input, buat job)"]
+        USER_SVC["User & Subscription Service"]
+        FILE_SVC["File Upload Service<br/>(presigned URL ke R2)"]
+        BILLING["Billing Service<br/>(Free / Pro / Business)"]
+        NOTIF["Notification Service<br/>(email/webhook)"]
+    end
+
+    subgraph QUEUE["📬 QUEUE SYSTEM"]
+        REDIS[("Redis")]
+        HORIZON["Laravel Horizon<br/>(monitor queue)"]
+    end
+
+    subgraph WORKERS["👷 WORKER SERVICES (async)"]
+        direction TB
+        W_PDF["PDF Worker<br/>LibreOffice / Ghostscript / qpdf / Poppler"]
+        W_IMG["Image Worker<br/>ImageMagick / libvips"]
+        W_VID["Video Worker<br/>FFmpeg"]
+        W_OCR["OCR Worker<br/>Tesseract / AI Vision"]
+        W_BG["Remove BG Worker<br/>AI Model Service"]
+    end
+
+    subgraph DL["📥 DOWNLOADER SERVICE (TERPISAH / MICROSERVICE)"]
+        direction TB
+        DL_API["Downloader API<br/>(Laravel/Node terpisah, domain/subdomain sendiri)"]
+        DL_WORKER["Downloader Worker<br/>yt-dlp / platform extractor"]
+        DL_LEGAL["Legal & Rate-Limit Guard<br/>(ToS check, disclaimer, throttling)"]
+    end
+
+    subgraph STORAGE["💾 STORAGE & DATA"]
+        direction LR
+        DB[("MySQL<br/>(Primary Key: UUID)")]
+        R2[("Cloudflare R2<br/>Object Storage")]
+        CACHE[("Redis Cache")]
+    end
+
+    subgraph MONITOR["📊 OBSERVABILITY"]
+        LOG["Logging / Error Tracking"]
+        METRIC["Usage Metrics per Tool"]
+    end
+
+    %% ===== USER FLOW =====
+    USER_WEB -->|"1. Login/Register"| API_GW
+    API_GW --> USER_SVC
+    USER_SVC --> DB
+
+    USER_WEB -->|"2. Pilih tool & upload file"| API_GW
+    API_GW --> TOOL_CTRL
+    TOOL_CTRL -->|"cek limit & tier"| BILLING
+    BILLING --> DB
+    TOOL_CTRL -->|"generate presigned URL"| FILE_SVC
+    FILE_SVC --> R2
+    TOOL_CTRL -->|"3. buat job (UUID job_id)"| DB
+    TOOL_CTRL -->|"4. push job"| REDIS
+    HORIZON --> REDIS
+
+    %% ===== WORKER FLOW =====
+    REDIS -->|dispatch| W_PDF
+    REDIS -->|dispatch| W_IMG
+    REDIS -->|dispatch| W_VID
+    REDIS -->|dispatch| W_OCR
+    REDIS -->|dispatch| W_BG
+
+    W_PDF -->|ambil file input| R2
+    W_IMG -->|ambil file input| R2
+    W_VID -->|ambil file input| R2
+    W_OCR -->|ambil file input| R2
+    W_BG -->|ambil file input| R2
+
+    W_PDF -->|simpan hasil + update status| DB
+    W_IMG -->|simpan hasil + update status| DB
+    W_VID -->|simpan hasil + update status| DB
+    W_OCR -->|simpan hasil + update status| DB
+    W_BG -->|simpan hasil + update status| DB
+
+    W_PDF --> R2
+    W_IMG --> R2
+    W_VID --> R2
+    W_OCR --> R2
+    W_BG --> R2
+
+    DB -->|job selesai| NOTIF
+    NOTIF -->|polling/websocket| USER_WEB
+    USER_WEB -->|"5. Download hasil"| R2
+
+    %% ===== DOWNLOADER FLOW (TERPISAH) =====
+    USER_WEB -.->|"opsional: redirect / integrasi"| DL_API
+    DL_API --> DL_LEGAL
+    DL_LEGAL -->|lolos cek| DL_WORKER
+    DL_LEGAL -->|ditolak| USER_WEB
+    DL_WORKER -->|simpan sementara| R2
+    DL_WORKER -->|log request| DB
+    DL_API -->|link hasil expired cepat| USER_WEB
+
+    %% ===== ADMIN FLOW =====
+    ADMIN_WEB -->|"Login admin (role-based)"| API_GW
+    ADMIN_WEB -->|"Kelola user, tool, pricing"| CORE
+    ADMIN_WEB -->|"Lihat usage & revenue"| METRIC
+    ADMIN_WEB -->|"Moderasi downloader / laporan abuse"| DL_API
+    CORE --> LOG
+    WORKERS --> LOG
+    DL --> LOG
+    METRIC --> DB
+
+    %% Styling
+    classDef clientStyle fill:#dbeafe,stroke:#2563eb,stroke-width:1px
+    classDef coreStyle fill:#fef9c3,stroke:#ca8a04,stroke-width:1px
+    classDef workerStyle fill:#dcfce7,stroke:#16a34a,stroke-width:1px
+    classDef dlStyle fill:#fee2e2,stroke:#dc2626,stroke-width:2px
+    classDef storageStyle fill:#ede9fe,stroke:#7c3aed,stroke-width:1px
+
+    class USER_WEB,ADMIN_WEB clientStyle
+    class TOOL_CTRL,USER_SVC,FILE_SVC,BILLING,NOTIF,API_GW coreStyle
+    class W_PDF,W_IMG,W_VID,W_OCR,W_BG workerStyle
+    class DL_API,DL_WORKER,DL_LEGAL dlStyle
+    class DB,R2,CACHE storageStyle
